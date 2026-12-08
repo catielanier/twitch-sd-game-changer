@@ -1,11 +1,24 @@
 module ScoreboardRoutes
   def self.registered(app)
     app.helpers do
+      def firebase_client
+        settings.firebase_mutex.synchronize do
+          unless settings.firebase_client
+            settings.set(
+              :firebase_client,
+              FirebaseClient.new
+            )
+          end
+
+          settings.firebase_client
+        end
+      end
+
       def scoreboard_service
+        client = firebase_client
+
         settings.firebase_mutex.synchronize do
           unless settings.scoreboard_service
-            client = FirebaseClient.new
-
             settings.set(
               :scoreboard_service,
               ScoreboardService.new(client)

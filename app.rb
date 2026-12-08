@@ -10,11 +10,13 @@ require_relative "helpers/response_helpers"
 require_relative "services/twitch_client"
 require_relative "services/firebase_client"
 require_relative "services/scoreboard_service"
+require_relative "services/realtime_service"
 
 require_relative "routes/health"
 require_relative "routes/twitch"
 require_relative "routes/scoreboard"
 require_relative "routes/queue"
+require_relative "routes/events"
 
 class WhiffCityAPI < Sinatra::Base
   configure do
@@ -45,8 +47,14 @@ class WhiffCityAPI < Sinatra::Base
 
     # Firebase
 
+    set :firebase_client, nil
     set :scoreboard_service, nil
     set :firebase_mutex, Mutex.new
+
+    # Real-time services
+
+    set :realtime_service, nil
+    set :realtime_mutex, Mutex.new
   end
 
   helpers ResponseHelpers
@@ -55,6 +63,7 @@ class WhiffCityAPI < Sinatra::Base
   register TwitchRoutes
   register ScoreboardRoutes
   register QueueRoutes
+  register EventsRoutes
 
   before do
     content_type :json
@@ -150,6 +159,11 @@ class WhiffCityAPI < Sinatra::Base
   end
 
   def self.start_background_services!
+    start_twitch_validation!
+    start_realtime_service!
+  end
+
+  def self.start_twitch_validation!
     settings.validation_mutex.synchronize do
       return if settings.validation_thread&.alive?
 
@@ -175,7 +189,7 @@ class WhiffCityAPI < Sinatra::Base
             warn "Twitch validation: #{e.message}"
 
           rescue StandardError => e
-            warn "Background service error: #{e.class}"
+            warn "Twitch background service: #{e.class}"
           end
 
           sleep 60
@@ -184,6 +198,42 @@ class WhiffCityAPI < Sinatra::Base
 
       set :validation_thread, worker
     end
+  end
+
+  def self.start_realtime_service!
+    settings.realtime_mutex.synchronize do
+      return if settings.realtime_service&.running?
+
+      client, scoreboard = settings.firebase_mutex.synchronize do
+        unless settings.firebase_client
+          set :firebase_client, FirebaseClient.new
+        end
+
+        unless settings.scoreboard_service
+          set :scoreboard_service,
+              ScoreboardService.new(
+                settings.firebase_client
+              )
+        end
+
+        [
+          settings.firebase_client,
+          settings.scoreboard_service
+        ]
+      end
+
+      realtime = RealtimeService.new(
+        firebase: client,
+        scoreboard: scoreboard
+      )
+
+      set :realtime_service, realtime
+
+      realtime.start!
+    end
+
+  rescue ApiError, ArgumentError => e
+    warn "Real-time service unavailable: #{e.message}"
   end
 
   if app_file == $PROGRAM_NAME

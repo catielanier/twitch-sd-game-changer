@@ -115,6 +115,14 @@ class ScoreboardService
     }
   end
 
+  def present_snapshot(snapshot)
+    present_scoreboard(snapshot)
+  end
+
+  def subscription_path
+    scoreboard_path
+  end
+
   private
 
   def scoreboard_path
