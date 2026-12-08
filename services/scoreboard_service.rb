@@ -175,8 +175,17 @@ class ScoreboardService
     end
   end
 
+  def pending_submission?(scoreboard)
+    scoreboard["pendingSubmission"].is_a?(Hash)
+  end
+
   def match_available?(scoreboard)
-    return true unless Settings.startgg_queue_enabled?
+    return false if pending_submission?(
+      scoreboard
+    )
+
+    return true unless
+      Settings.startgg_queue_enabled?
 
     manager = scoreboard["queueManager"]
 
@@ -190,6 +199,14 @@ class ScoreboardService
   end
 
   def validate_match_available!(scoreboard)
+    if pending_submission?(scoreboard)
+      raise ApiError.new(
+        "Scoring is locked while a result is pending",
+        status: 409,
+        code: "submission_pending"
+      )
+    end
+
     return if match_available?(scoreboard)
 
     raise ApiError.new(
@@ -359,13 +376,27 @@ class ScoreboardService
     manager = scoreboard["queueManager"]
     manager = {} unless manager.is_a?(Hash)
 
+    pending = scoreboard["pendingSubmission"]
+
+    pending = nil unless pending.is_a?(Hash)
+
     managed = Settings.startgg_queue_enabled?
 
     ready = match_available?(scoreboard)
 
     reset = managed &&
-      ready &&
       manager["grandFinalReset"] == true
+
+    match_status = if pending
+      "submitting"
+    elsif managed
+      manager.fetch(
+        "status",
+        "initializing"
+      )
+    else
+      "manual"
+    end
 
     {
       scoreboard_id: @scoreboard_id,
@@ -390,21 +421,33 @@ class ScoreboardService
         managed: managed,
 
         id:
-          managed ?
+          managed || pending ?
             manager["currentSetId"] :
             nil,
 
-        status:
-          managed ?
-            manager.fetch("status", "initializing") :
-            "manual",
-
+        status: match_status,
         ready: ready,
-
         grand_final_reset: reset
       },
 
-      commentators: scoreboard["commentators"] || []
+      submission: {
+        pending: !pending.nil?,
+
+        pending_id:
+          pending&.dig("id"),
+
+        set_id:
+          pending&.dig("setId"),
+
+        created_at:
+          pending&.dig("createdAt"),
+
+        last_confirmed:
+          scoreboard["lastSubmission"]
+      },
+
+      commentators:
+        scoreboard["commentators"] || []
     }
   end
 

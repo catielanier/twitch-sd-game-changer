@@ -48,5 +48,42 @@ module QueueRoutes
         queue_manager.rotate
       )
     end
+
+    app.post "/queue/submit" do
+      payload = json_payload
+
+      set_id = required_string(
+        payload,
+        "set_id"
+      )
+
+      success(
+        queue_manager.submit(
+          expected_set_id: set_id
+        )
+      )
+    end
+
+    app.post "/queue/reconcile" do
+      success(
+        queue_manager.reconcile_submission
+      )
+    end
+
+    app.post "/queue/abandon-submission" do
+      payload = json_payload
+
+      submission_id = required_string(
+        payload,
+        "submission_id"
+      )
+
+      success(
+        queue_manager.abandon_submission(
+          expected_submission_id:
+            submission_id
+        )
+      )
+    end
   end
 end

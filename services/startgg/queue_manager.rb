@@ -5,6 +5,7 @@ require_relative "../../config/settings"
 require_relative "../../errors/api_error"
 
 require_relative "queue_engine"
+require_relative "submission_service"
 
 module StartGG
   class QueueManager
@@ -20,6 +21,12 @@ module StartGG
       @poll_interval = poll_interval
 
       @engine = QueueEngine.new
+
+      @submission = SubmissionService.new(
+        firebase: firebase,
+        scoreboard: scoreboard,
+        client: client
+      )
 
       @mutex = Mutex.new
       @worker_mutex = Mutex.new
@@ -61,17 +68,92 @@ module StartGG
 
     def refresh
       execute_operation do
+        source = load_scoreboard
+
+        if @submission.pending?(source)
+          @submission.reconcile
+        end
+
         synchronize_queue
       end
     end
 
     def rotate
       execute_operation do
-        synchronize_queue(rotate: true)
+        reject_pending_submission!
+
+        synchronize_queue(
+          rotate: true
+        )
+      end
+    end
+
+    def submit(expected_set_id:)
+      execute_operation do
+        reject_pending_submission!
+
+        confirmed = @submission.submit(
+          expected_set_id: expected_set_id
+        )
+
+        advance_after_submission(
+          confirmed
+        )
+      end
+    end
+
+    def reconcile_submission
+      execute_operation do
+        confirmed = @submission.reconcile
+
+        if confirmed
+          advance_after_submission(
+            confirmed
+          )
+        else
+          @scoreboard.state
+        end
+      end
+    end
+
+    def abandon_submission(expected_submission_id:)
+      execute_operation do
+        @submission.abandon_pending(
+          expected_submission_id:
+            expected_submission_id
+        )
       end
     end
 
     private
+
+    def reject_pending_submission!
+      return unless @submission.pending?(
+        load_scoreboard
+      )
+
+      raise ApiError.new(
+        "A pending result must be reconciled first",
+        status: 409,
+        code: "submission_pending"
+      )
+    end
+
+    def advance_after_submission(confirmed)
+      synchronize_queue
+
+    rescue StandardError => error
+      warn(
+        "Result confirmed, but queue advancement failed: " \
+        "#{error.message}"
+      )
+
+      confirmed.merge(
+        submission_confirmed: true,
+        advancement_pending: true,
+        advancement_error: error.message
+      )
+    end
 
     def polling_loop
       loop do
@@ -113,6 +195,14 @@ module StartGG
 
     def synchronize_queue(rotate: false)
       source = load_scoreboard
+
+      if @submission.pending?(source)
+        raise ApiError.new(
+          "A pending result must be reconciled first",
+          status: 409,
+          code: "submission_pending"
+        )
+      end
 
       tournament_url = source["startGGUri"]
         .to_s
@@ -241,8 +331,8 @@ module StartGG
 
           block_active_match!(
             source,
-            "Grand Finals completion requires " \
-            "result reconciliation",
+            "Externally completed Grand Finals " \
+            "requires operator reconciliation",
             "grand_finals_reconciliation"
           )
         end
@@ -363,14 +453,27 @@ module StartGG
           candidate&.grand_final_reset? == true
       }
 
-      result = commit_transition(
-        source: source,
-        manager: next_manager,
-        candidate: candidate,
-        reset_context: reset_context,
-        rotate: rotate,
-        same_tournament: same_tournament
-      )
+      begin
+        result = commit_transition(
+          source: source,
+          manager: next_manager,
+          candidate: candidate,
+          reset_context: reset_context,
+          rotate: rotate,
+          same_tournament: same_tournament
+        )
+
+      rescue ApiError => error
+        if error.code == "active_entrants_changed"
+          block_active_match!(
+            source,
+            error.message,
+            error.code
+          )
+        end
+
+        raise
+      end
 
       publish_queue(
         stream_name,
@@ -527,9 +630,7 @@ module StartGG
       reset_context
     )
       return "playing" if candidate
-
       return "waiting_reset" if reset_context
-
       return "empty" if matches.empty?
 
       "waiting_entrants"
@@ -559,7 +660,10 @@ module StartGG
           "currentSetId"
         ].to_s
 
-        if rotate && has_scores?(current)
+        if rotate &&
+           !old_id.empty? &&
+           has_scores?(current)
+
           raise ApiError.new(
             "Clear the current scores before " \
             "rotating the set",
@@ -678,7 +782,10 @@ module StartGG
           current["queueManager"] &&
 
         source["grandFinalResetContext"] ==
-          current["grandFinalResetContext"]
+          current["grandFinalResetContext"] &&
+
+        source["pendingSubmission"] ==
+          current["pendingSubmission"]
 
       return if unchanged
 

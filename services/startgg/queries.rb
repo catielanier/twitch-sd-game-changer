@@ -6,6 +6,13 @@ module StartGG
         fullRoundText
         round
         state
+        winnerId
+        displayScore
+
+        games {
+          id
+          winnerId
+        }
 
         phaseGroup {
           id
