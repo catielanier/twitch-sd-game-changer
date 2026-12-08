@@ -1,41 +1,48 @@
-# secrets
+# Environment and credentials
 .env
+.env.*
+!.env.example
 *.key
 *.pem
 *.crt
 
-# system
-.DS_Store
-Thumbs.db
-*~
-*.swp
-*.swo
-
-# IDE/editor
-.vscode/
-.idea/
-
-# ruby
-/vendor/bundle/
+# Runtime data
+/storage/
 /log/
 /tmp/
+
+# Ruby
+/.bundle/
+/vendor/bundle/
 *.gem
 .byebug_history
 .yardoc/
-doc/
+/doc/
+/coverage/
 
-# python
+# Python / StreamController
 __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
 venv/
-pytest_cache/
+.pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
 htmlcov/
 
-# build
+# Build artifacts
 dist/
 build/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Operating systems
+.DS_Store
+Thumbs.db
