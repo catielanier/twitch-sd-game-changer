@@ -19,6 +19,7 @@ class ScoreboardService
 
     "losers quarter finals" => "LQ",
     "losers quarterfinals" => "LQ",
+    "losers quarters" => "LQ",
     "losers qtrs" => "LQ",
 
     "losers semi finals" => "LS",
@@ -134,6 +135,20 @@ class ScoreboardService
     scoreboard_path
   end
 
+  def queue_transition
+    @mutation_mutex.synchronize do
+      updated = @firebase.transaction(
+        scoreboard_path
+      ) do |scoreboard|
+        validate_scoreboard!(scoreboard)
+
+        yield(scoreboard)
+      end
+
+      present_scoreboard(updated)
+    end
+  end
+
   private
 
   def scoreboard_path
@@ -141,7 +156,9 @@ class ScoreboardService
   end
 
   def load_scoreboard
-    scoreboard = @firebase.get(scoreboard_path)
+    scoreboard = @firebase.get(
+      scoreboard_path
+    )
 
     validate_scoreboard!(scoreboard)
 
@@ -158,12 +175,38 @@ class ScoreboardService
     end
   end
 
+  def match_available?(scoreboard)
+    return true unless Settings.startgg_queue_enabled?
+
+    manager = scoreboard["queueManager"]
+
+    manager.is_a?(Hash) &&
+      manager["status"] == "playing" &&
+      !manager["currentSetId"].to_s.empty? &&
+      manager["tournamentUrl"] ==
+        scoreboard["startGGUri"].to_s.strip &&
+      manager["streamName"] ==
+        scoreboard["streamUrl"].to_s.strip
+  end
+
+  def validate_match_available!(scoreboard)
+    return if match_available?(scoreboard)
+
+    raise ApiError.new(
+      "No playable tournament match is currently loaded",
+      status: 409,
+      code: "no_active_match"
+    )
+  end
+
   def mutate_players
     @mutation_mutex.synchronize do
       updated_scoreboard = @firebase.transaction(
         scoreboard_path
       ) do |scoreboard|
         validate_scoreboard!(scoreboard)
+
+        validate_match_available!(scoreboard)
 
         players = normalize_players(
           scoreboard["players"]
@@ -311,8 +354,18 @@ class ScoreboardService
     )
 
     game_info = scoreboard["gameInfo"]
-
     game_info = {} unless game_info.is_a?(Hash)
+
+    manager = scoreboard["queueManager"]
+    manager = {} unless manager.is_a?(Hash)
+
+    managed = Settings.startgg_queue_enabled?
+
+    ready = match_available?(scoreboard)
+
+    reset = managed &&
+      ready &&
+      manager["grandFinalReset"] == true
 
     {
       scoreboard_id: @scoreboard_id,
@@ -326,9 +379,29 @@ class ScoreboardService
       game: {
         id: game_info["title"],
         round: game_info["round"],
-        round_abbreviation: abbreviate_round(
-          game_info["round"]
-        )
+
+        round_abbreviation:
+          reset ?
+            "GFR" :
+            abbreviate_round(game_info["round"])
+      },
+
+      match: {
+        managed: managed,
+
+        id:
+          managed ?
+            manager["currentSetId"] :
+            nil,
+
+        status:
+          managed ?
+            manager.fetch("status", "initializing") :
+            "manual",
+
+        ready: ready,
+
+        grand_final_reset: reset
       },
 
       commentators: scoreboard["commentators"] || []

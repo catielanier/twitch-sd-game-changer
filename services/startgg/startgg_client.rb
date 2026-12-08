@@ -4,9 +4,9 @@ require "uri"
 require "timeout"
 require "openssl"
 
-require_relative "../config/settings"
-require_relative "../errors/api_error"
-require_relative "startgg/queries"
+require_relative "../../config/settings"
+require_relative "../../errors/api_error"
+require_relative "queries"
 
 class StartGGClient
   API_URL = "https://api.start.gg/gql/alpha"
@@ -68,7 +68,7 @@ class StartGGClient
       )
     end
 
-    queue = queues.find do |entry|
+    queue = queues.compact.find do |entry|
       entry.dig("stream", "streamName")
         .to_s
         .strip
@@ -92,7 +92,6 @@ class StartGGClient
 
   def phase_group_sets(phase_group_id)
     results = []
-
     page = 1
 
     loop do
@@ -206,7 +205,6 @@ class StartGGClient
       .to_s
       .sub(%r{/+\z}, "")
 
-    # Accept a full tournament URL, including an event URL.
     match = slug.match(
       %r{\Atournament/([^/]+)(?:/.*)?\z}i
     )
@@ -215,7 +213,6 @@ class StartGGClient
       return "tournament/#{match[1]}"
     end
 
-    # Also accept a bare tournament slug.
     if slug.match?(/\A[a-z0-9_-]+\z/i)
       return "tournament/#{slug}"
     end

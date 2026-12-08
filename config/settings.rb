@@ -5,6 +5,8 @@ module Settings
 
   module_function
 
+  # Local API
+
   def api_host
     ENV.fetch("API_HOST", "127.0.0.1")
   end
@@ -51,7 +53,8 @@ module Settings
   end
 
   def firebase_database_url
-    required("FIREBASE_DATABASE_URL").sub(%r{/+\z}, "")
+    required("FIREBASE_DATABASE_URL")
+      .sub(%r{/+\z}, "")
   end
 
   def firebase_email
@@ -75,10 +78,17 @@ module Settings
     required("WHIFF_CITY_SCOREBOARD_ID")
   end
 
-  # Start
+  # Start.gg
 
   def startgg_api_token
     required("STARTGG_API_TOKEN")
+  end
+
+  def startgg_queue_enabled?
+    ENV.fetch(
+      "STARTGG_QUEUE_ENABLED",
+      "false"
+    ).strip.downcase == "true"
   end
 
   def startgg_poll_interval
@@ -100,7 +110,8 @@ module Settings
     value = ENV[key].to_s.strip
 
     if value.empty?
-      raise ArgumentError, "Missing configuration: #{key}"
+      raise ArgumentError,
+            "Missing configuration: #{key}"
     end
 
     value

@@ -41,6 +41,18 @@ class FirebaseClient
     parse_response(response)
   end
 
+  def put(path, value)
+    response = database_request(
+      Net::HTTP::Put,
+      path,
+      body: value
+    )
+
+    ensure_success!(response)
+
+    parse_response(response)
+  end
+
   def transaction(path)
     MAX_TRANSACTION_ATTEMPTS.times do |attempt|
       response = database_request(
@@ -99,13 +111,13 @@ class FirebaseClient
     redirects = 0
 
     loop do
-        redirect_uri = nil
+      redirect_uri = nil
 
-        request = Net::HTTP::Get.new(uri)
-        request["Accept"] = "text/event-stream"
-        request["Cache-Control"] = "no-cache"
+      request = Net::HTTP::Get.new(uri)
+      request["Accept"] = "text/event-stream"
+      request["Cache-Control"] = "no-cache"
 
-        Net::HTTP.start(
+      Net::HTTP.start(
         uri.host,
         uri.port,
         nil,
@@ -114,107 +126,115 @@ class FirebaseClient
         read_timeout: 90,
         write_timeout: 5,
         max_retries: 0
-        ) do |http|
+      ) do |http|
         http.request(request) do |response|
-            case response.code.to_i
-            when 307, 308
+          case response.code.to_i
+          when 307, 308
             location = response["Location"]
 
             if location.nil? || location.empty?
-                raise ApiError.new(
+              raise ApiError.new(
                 "Firebase redirect is missing its location",
                 status: 502,
                 code: "firebase_invalid_redirect"
-                )
+              )
             end
 
-            redirect_uri = URI.join(uri.to_s, location)
+            redirect_uri = URI.join(
+              uri.to_s,
+              location
+            )
 
             validate_stream_uri!(redirect_uri)
 
-            if redirect_uri.query.nil?
-                redirect_uri.query = URI.encode_www_form(
-                auth: token
-                )
+            query = URI.decode_www_form(
+              redirect_uri.query.to_s
+            )
+
+            unless query.any? { |key, _| key == "auth" }
+              query << ["auth", token]
+
+              redirect_uri.query =
+                URI.encode_www_form(query)
             end
 
-            when 401
+          when 401
             invalidate_token!(token)
 
             raise ApiError.new(
-                "Firebase subscription authorization expired",
-                status: 503,
-                code: "firebase_auth_expired"
+              "Firebase subscription authorization expired",
+              status: 503,
+              code: "firebase_auth_expired"
             )
 
-            when 200
+          when 200
             unless response["Content-Type"].to_s
-                .start_with?("text/event-stream")
+              .start_with?("text/event-stream")
 
-                raise ApiError.new(
+              raise ApiError.new(
                 "Firebase returned an invalid stream",
                 status: 502,
                 code: "firebase_invalid_stream"
-                )
+              )
             end
 
             read_event_stream(response) do |event, data|
-                if event == "auth_revoked"
+              if event == "auth_revoked"
                 invalidate_token!(token)
 
                 raise ApiError.new(
-                    "Firebase subscription authorization revoked",
-                    status: 503,
-                    code: "firebase_auth_revoked"
+                  "Firebase subscription authorization revoked",
+                  status: 503,
+                  code: "firebase_auth_revoked"
                 )
-                end
+              end
 
-                if event == "cancel"
+              if event == "cancel"
                 raise ApiError.new(
-                    "Firebase subscription cancelled",
-                    status: 403,
-                    code: "firebase_stream_cancelled"
+                  "Firebase subscription cancelled",
+                  status: 403,
+                  code: "firebase_stream_cancelled"
                 )
-                end
+              end
 
-                yield(event, data)
+              yield(event, data)
             end
 
-            else
+          else
             ensure_success!(response)
-            end
+          end
         end
-        end
+      end
 
-        break unless redirect_uri
+      break unless redirect_uri
 
-        redirects += 1
+      redirects += 1
 
-        if redirects > 5
+      if redirects > 5
         raise ApiError.new(
-            "Too many Firebase streaming redirects",
-            status: 502,
-            code: "firebase_redirect_limit"
+          "Too many Firebase streaming redirects",
+          status: 502,
+          code: "firebase_redirect_limit"
         )
-        end
+      end
 
-        uri = redirect_uri
+      uri = redirect_uri
     end
 
-    rescue Timeout::Error
+  rescue Timeout::Error
     raise ApiError.new(
-        "Firebase subscription timed out",
-        status: 504,
-        code: "firebase_stream_timeout"
+      "Firebase subscription timed out",
+      status: 504,
+      code: "firebase_stream_timeout"
     )
 
-    rescue SocketError, SystemCallError, IOError,
-        OpenSSL::SSL::SSLError
+  rescue SocketError, SystemCallError, IOError,
+         OpenSSL::SSL::SSLError
 
     raise ApiError.new(
-        "Firebase subscription disconnected",
-        status: 502,
-        code: "firebase_stream_disconnected"
+      "Firebase subscription disconnected",
+      status: 502,
+      code: "firebase_stream_disconnected"
     )
   end
 
@@ -222,21 +242,21 @@ class FirebaseClient
 
   def validate_stream_uri!(uri)
     valid_host = uri.host &&
-        (
+      (
         uri.host.end_with?(".firebaseio.com") ||
         uri.host.end_with?(".firebasedatabase.app")
-        )
+      )
 
     unless uri.scheme == "https" &&
-            valid_host &&
-            uri.userinfo.nil? &&
-            uri.fragment.nil?
+           valid_host &&
+           uri.userinfo.nil? &&
+           uri.fragment.nil?
 
-        raise ApiError.new(
+      raise ApiError.new(
         "Untrusted Firebase streaming redirect",
         status: 502,
         code: "firebase_untrusted_redirect"
-        )
+      )
     end
   end
 
@@ -246,33 +266,38 @@ class FirebaseClient
     data_lines = []
 
     response.read_body do |chunk|
-        buffer << chunk.b
+      buffer << chunk.b
 
       while (newline = buffer.index("\n"))
         line = buffer.slice!(0, newline + 1)
-            .delete_suffix("\n")
-            .delete_suffix("\r")
-            .force_encoding(Encoding::UTF_8)
+          .delete_suffix("\n")
+          .delete_suffix("\r")
+          .force_encoding(Encoding::UTF_8)
 
         if line.empty?
-            unless data_lines.empty?
+          unless data_lines.empty?
             begin
-                data = JSON.parse(data_lines.join("\n"))
+              data = JSON.parse(
+                data_lines.join("\n")
+              )
             rescue JSON::ParserError
-                raise ApiError.new(
+              raise ApiError.new(
                 "Invalid Firebase streaming event",
                 status: 502,
                 code: "firebase_invalid_event"
-                )
+              )
             end
 
-            yield(event_name || "message", data)
-            end
+            yield(
+              event_name || "message",
+              data
+            )
+          end
 
-            event_name = nil
-            data_lines = []
+          event_name = nil
+          data_lines = []
 
-            next
+          next
         end
 
         next if line.start_with?(":")
@@ -282,9 +307,9 @@ class FirebaseClient
 
         case field
         when "event"
-            event_name = value
+          event_name = value
         when "data"
-            data_lines << value
+          data_lines << value
         end
       end
     end
@@ -309,6 +334,7 @@ class FirebaseClient
       raise ArgumentError,
             "Invalid Firebase Realtime Database URL"
     end
+
   rescue URI::InvalidURIError
     raise ArgumentError,
           "Invalid Firebase Realtime Database URL"
@@ -316,9 +342,7 @@ class FirebaseClient
 
   def access_token
     @auth_mutex.synchronize do
-      if token_valid?
-        return @id_token
-      end
+      return @id_token if token_valid?
 
       if @refresh_token
         refresh_session!
@@ -338,11 +362,15 @@ class FirebaseClient
   end
 
   def monotonic_time
-    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    Process.clock_gettime(
+      Process::CLOCK_MONOTONIC
+    )
   end
 
   def sign_in!
-    uri = URI("#{AUTH_URL}/accounts:signInWithPassword")
+    uri = URI(
+      "#{AUTH_URL}/accounts:signInWithPassword"
+    )
 
     uri.query = URI.encode_www_form(
       key: @api_key
@@ -350,7 +378,8 @@ class FirebaseClient
 
     request = Net::HTTP::Post.new(uri)
 
-    request["Content-Type"] = "application/json"
+    request["Content-Type"] =
+      "application/json"
 
     request.body = JSON.generate(
       email: @email,
@@ -418,7 +447,11 @@ class FirebaseClient
     )
   end
 
-  def store_session!(id_token:, refresh_token:, expires_in:)
+  def store_session!(
+    id_token:,
+    refresh_token:,
+    expires_in:
+  )
     lifetime = Integer(expires_in)
 
     unless id_token.is_a?(String) &&
@@ -505,8 +538,12 @@ class FirebaseClient
       request[key] = value
     end
 
-    unless body.nil?
-      request["Content-Type"] = "application/json"
+    unless body.nil? &&
+           method == Net::HTTP::Get
+
+      request["Content-Type"] =
+        "application/json"
+
       request.body = JSON.generate(body)
     end
 
