@@ -19,7 +19,7 @@ class ScoreboardService
 
     "losers quarter finals" => "LQ",
     "losers quarterfinals" => "LQ",
-    "losers quarters" => "LQ",
+    "losers qtrs" => "LQ",
 
     "losers semi finals" => "LS",
     "losers semifinals" => "LS",

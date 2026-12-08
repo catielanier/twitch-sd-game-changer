@@ -1,8 +1,8 @@
 require "rake/testtask"
 
 Rake::TestTask.new(:test) do |task|
-  task.libs << "test"
-  task.pattern = "test/**/*_test.rb"
+  task.libs << "tests"
+  task.pattern = "tests/**/*_test.rb"
   task.verbose = false
 end
 

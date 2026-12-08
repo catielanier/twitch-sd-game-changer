@@ -75,6 +75,25 @@ module Settings
     required("WHIFF_CITY_SCOREBOARD_ID")
   end
 
+  # Start
+
+  def startgg_api_token
+    required("STARTGG_API_TOKEN")
+  end
+
+  def startgg_poll_interval
+    interval = Integer(
+      ENV.fetch("STARTGG_POLL_INTERVAL", "30")
+    )
+
+    unless interval.between?(10, 300)
+      raise ArgumentError,
+            "STARTGG_POLL_INTERVAL must be between 10 and 300 seconds"
+    end
+
+    interval
+  end
+
   # Shared
 
   def required(key)
