@@ -30,9 +30,7 @@ module QueueRoutes
         {
           enabled: Settings.startgg_queue_enabled?,
           running: manager&.running? || false,
-
-          manager:
-            manager&.status
+          manager: manager&.status
         }
       )
     end
@@ -44,8 +42,14 @@ module QueueRoutes
     end
 
     app.post "/queue/rotate" do
+      payload = json_payload
+
+      context = required_match_context(payload)
+
       success(
-        queue_manager.rotate
+        queue_manager.rotate(
+          expected_context: context
+        )
       )
     end
 
@@ -57,9 +61,12 @@ module QueueRoutes
         "set_id"
       )
 
+      context = required_match_context(payload)
+
       success(
         queue_manager.submit(
-          expected_set_id: set_id
+          expected_set_id: set_id,
+          expected_context: context
         )
       )
     end
@@ -80,8 +87,7 @@ module QueueRoutes
 
       success(
         queue_manager.abandon_submission(
-          expected_submission_id:
-            submission_id
+          expected_submission_id: submission_id
         )
       )
     end

@@ -2,36 +2,29 @@ require "thread"
 
 require_relative "../config/settings"
 require_relative "../errors/api_error"
+require_relative "match_context"
 
 class ScoreboardService
   ROUND_ABBREVIATIONS = {
     "pools" => "POOLS",
-
     "winners quarter finals" => "WQ",
     "winners quarterfinals" => "WQ",
     "winners quarters" => "WQ",
-
     "winners semi finals" => "WS",
     "winners semifinals" => "WS",
     "winners semis" => "WS",
-
     "winners finals" => "WF",
-
     "losers quarter finals" => "LQ",
     "losers quarterfinals" => "LQ",
     "losers quarters" => "LQ",
     "losers qtrs" => "LQ",
-
     "losers semi finals" => "LS",
     "losers semifinals" => "LS",
     "losers semis" => "LS",
-
     "losers finals" => "LF",
-
     "grand finals" => "GF",
     "grand final" => "GF",
     "gf" => "GF",
-
     "grand finals reset" => "GFR",
     "grand finals (reset)" => "GFR",
     "grand final reset" => "GFR",
@@ -54,24 +47,24 @@ class ScoreboardService
     end
   end
 
-  def increment_score(side)
-    adjust_score(side, 1)
+  def increment_score(side, expected_context: nil)
+    adjust_score(side, 1, expected_context)
   end
 
-  def decrement_score(side)
-    adjust_score(side, -1)
+  def decrement_score(side, expected_context: nil)
+    adjust_score(side, -1, expected_context)
   end
 
-  def clear_scores
-    mutate_players do |players|
+  def clear_scores(expected_context: nil)
+    mutate_players(expected_context) do |players|
       players.map do |player|
         player.merge("score" => 0)
       end
     end
   end
 
-  def swap_sides
-    mutate_players do |players|
+  def swap_sides(expected_context: nil)
+    mutate_players(expected_context) do |players|
       [
         players[1].merge("id" => 1),
         players[0].merge("id" => 2)
@@ -79,10 +72,10 @@ class ScoreboardService
     end
   end
 
-  def toggle_losers(side)
+  def toggle_losers(side, expected_context: nil)
     index = player_index(side)
 
-    mutate_players do |players|
+    mutate_players(expected_context) do |players|
       player = players.fetch(index)
 
       players[index] = player.merge(
@@ -135,12 +128,17 @@ class ScoreboardService
     scoreboard_path
   end
 
-  def queue_transition
+  def queue_transition(expected_context: nil)
     @mutation_mutex.synchronize do
       updated = @firebase.transaction(
         scoreboard_path
       ) do |scoreboard|
         validate_scoreboard!(scoreboard)
+
+        validate_context!(
+          scoreboard,
+          expected_context
+        )
 
         yield(scoreboard)
       end
@@ -156,9 +154,7 @@ class ScoreboardService
   end
 
   def load_scoreboard
-    scoreboard = @firebase.get(
-      scoreboard_path
-    )
+    scoreboard = @firebase.get(scoreboard_path)
 
     validate_scoreboard!(scoreboard)
 
@@ -175,17 +171,22 @@ class ScoreboardService
     end
   end
 
+  def validate_context!(scoreboard, expected_context)
+    return if expected_context.nil?
+
+    MatchContext.validate!(
+      scoreboard,
+      expected_context
+    )
+  end
+
   def pending_submission?(scoreboard)
     scoreboard["pendingSubmission"].is_a?(Hash)
   end
 
   def match_available?(scoreboard)
-    return false if pending_submission?(
-      scoreboard
-    )
-
-    return true unless
-      Settings.startgg_queue_enabled?
+    return false if pending_submission?(scoreboard)
+    return true unless Settings.startgg_queue_enabled?
 
     manager = scoreboard["queueManager"]
 
@@ -216,12 +217,17 @@ class ScoreboardService
     )
   end
 
-  def mutate_players
+  def mutate_players(expected_context)
     @mutation_mutex.synchronize do
       updated_scoreboard = @firebase.transaction(
         scoreboard_path
       ) do |scoreboard|
         validate_scoreboard!(scoreboard)
+
+        validate_context!(
+          scoreboard,
+          expected_context
+        )
 
         validate_match_available!(scoreboard)
 
@@ -240,10 +246,10 @@ class ScoreboardService
     end
   end
 
-  def adjust_score(side, amount)
+  def adjust_score(side, amount, expected_context)
     index = player_index(side)
 
-    mutate_players do |players|
+    mutate_players(expected_context) do |players|
       player = players.fetch(index)
 
       current_score = normalize_score(
@@ -267,10 +273,8 @@ class ScoreboardService
     case side.to_s.downcase
     when "p1", "1", "left"
       0
-
     when "p2", "2", "right"
       1
-
     else
       raise ApiError.new(
         "Invalid player side: #{side}",
@@ -291,14 +295,12 @@ class ScoreboardService
     players = case value
               when Array
                 value
-
               when Hash
                 if value.keys.sort == ["0", "1"]
                   [value["0"], value["1"]]
                 else
                   []
                 end
-
               else
                 []
               end
@@ -324,10 +326,8 @@ class ScoreboardService
     case value
     when nil
       []
-
     when Array
       value.compact
-
     when Hash
       if value.keys.all? { |key| key.match?(/\A\d+\z/) }
         value.sort_by { |key, _| key.to_i }
@@ -336,7 +336,6 @@ class ScoreboardService
       else
         value.values.compact
       end
-
     else
       raise ApiError.new(
         "Invalid Firebase stream queue",
@@ -377,11 +376,9 @@ class ScoreboardService
     manager = {} unless manager.is_a?(Hash)
 
     pending = scoreboard["pendingSubmission"]
-
     pending = nil unless pending.is_a?(Hash)
 
     managed = Settings.startgg_queue_enabled?
-
     ready = match_available?(scoreboard)
 
     reset = managed &&
@@ -390,10 +387,7 @@ class ScoreboardService
     match_status = if pending
       "submitting"
     elsif managed
-      manager.fetch(
-        "status",
-        "initializing"
-      )
+      manager.fetch("status", "initializing")
     else
       "manual"
     end
@@ -410,7 +404,6 @@ class ScoreboardService
       game: {
         id: game_info["title"],
         round: game_info["round"],
-
         round_abbreviation:
           reset ?
             "GFR" :
@@ -425,6 +418,7 @@ class ScoreboardService
             manager["currentSetId"] :
             nil,
 
+        context_token: MatchContext.token(scoreboard),
         status: match_status,
         ready: ready,
         grand_final_reset: reset
@@ -432,22 +426,13 @@ class ScoreboardService
 
       submission: {
         pending: !pending.nil?,
-
-        pending_id:
-          pending&.dig("id"),
-
-        set_id:
-          pending&.dig("setId"),
-
-        created_at:
-          pending&.dig("createdAt"),
-
-        last_confirmed:
-          scoreboard["lastSubmission"]
+        pending_id: pending&.dig("id"),
+        set_id: pending&.dig("setId"),
+        created_at: pending&.dig("createdAt"),
+        last_confirmed: scoreboard["lastSubmission"]
       },
 
-      commentators:
-        scoreboard["commentators"] || []
+      commentators: scoreboard["commentators"] || []
     }
   end
 

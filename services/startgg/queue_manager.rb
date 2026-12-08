@@ -3,6 +3,7 @@ require "time"
 
 require_relative "../../config/settings"
 require_relative "../../errors/api_error"
+require_relative "../match_context"
 
 require_relative "queue_engine"
 require_relative "submission_service"
@@ -35,7 +36,6 @@ module StartGG
       @worker = nil
       @last_poll_at = nil
       @last_error = nil
-
       @tournament_url = nil
       @tournament_id = nil
     end
@@ -57,9 +57,11 @@ module StartGG
     end
 
     def status
+      running = running?
+
       @health_mutex.synchronize do
         {
-          running: running?,
+          running: running,
           last_poll_at: @last_poll_at,
           error: @last_error
         }
@@ -78,27 +80,33 @@ module StartGG
       end
     end
 
-    def rotate
+    def rotate(expected_context: nil)
       execute_operation do
         reject_pending_submission!
 
         synchronize_queue(
-          rotate: true
+          rotate: true,
+          expected_context: expected_context
         )
       end
     end
 
-    def submit(expected_set_id:)
+    def submit(expected_set_id:, expected_context: nil)
       execute_operation do
+        source = load_scoreboard
+
+        validate_context!(
+          source,
+          expected_context
+        )
+
         reject_pending_submission!
 
         confirmed = @submission.submit(
           expected_set_id: expected_set_id
         )
 
-        advance_after_submission(
-          confirmed
-        )
+        advance_after_submission(confirmed)
       end
     end
 
@@ -107,9 +115,7 @@ module StartGG
         confirmed = @submission.reconcile
 
         if confirmed
-          advance_after_submission(
-            confirmed
-          )
+          advance_after_submission(confirmed)
         else
           @scoreboard.state
         end
@@ -119,13 +125,21 @@ module StartGG
     def abandon_submission(expected_submission_id:)
       execute_operation do
         @submission.abandon_pending(
-          expected_submission_id:
-            expected_submission_id
+          expected_submission_id: expected_submission_id
         )
       end
     end
 
     private
+
+    def validate_context!(source, expected_context)
+      return if expected_context.nil?
+
+      MatchContext.validate!(
+        source,
+        expected_context
+      )
+    end
 
     def reject_pending_submission!
       return unless @submission.pending?(
@@ -140,7 +154,12 @@ module StartGG
     end
 
     def advance_after_submission(confirmed)
-      synchronize_queue
+      result = synchronize_queue
+
+      result.merge(
+        submission_confirmed: true,
+        advancement_pending: false
+      )
 
     rescue StandardError => error
       warn(
@@ -148,7 +167,15 @@ module StartGG
         "#{error.message}"
       )
 
-      confirmed.merge(
+      # The scoreboard may already have advanced
+      # even if publishing the overlay failed.
+      current = begin
+        @scoreboard.state
+      rescue StandardError
+        confirmed
+      end
+
+      current.merge(
         submission_confirmed: true,
         advancement_pending: true,
         advancement_error: error.message
@@ -178,7 +205,7 @@ module StartGG
 
           @health_mutex.synchronize do
             @last_poll_at = Time.now.utc.iso8601
-            @last_error = nil
+            @last_error = result[:advancement_error]
           end
 
           result
@@ -193,8 +220,16 @@ module StartGG
       end
     end
 
-    def synchronize_queue(rotate: false)
+    def synchronize_queue(
+      rotate: false,
+      expected_context: nil
+    )
       source = load_scoreboard
+
+      validate_context!(
+        source,
+        expected_context
+      )
 
       if @submission.pending?(source)
         raise ApiError.new(
@@ -233,13 +268,10 @@ module StartGG
         previous_manager :
         {}
 
-      reset_context = source[
-        "grandFinalResetContext"
-      ]
+      reset_context = source["grandFinalResetContext"]
 
       if reset_context.is_a?(Hash) &&
-         reset_context["tournamentId"].to_s !=
-           tournament_id
+         reset_context["tournamentId"].to_s != tournament_id
 
         raise ApiError.new(
           "A Grand Finals reset context belongs " \
@@ -249,14 +281,11 @@ module StartGG
         )
       end
 
-      reset_context = nil unless
-        reset_context.is_a?(Hash)
+      reset_context = nil unless reset_context.is_a?(Hash)
 
       @engine.reset!
 
-      Array(
-        manager["submittedSetIds"]
-      ).each do |id|
+      Array(manager["submittedSetIds"]).each do |id|
         @engine.mark_submitted(id)
       end
 
@@ -283,14 +312,11 @@ module StartGG
         previous_manager: previous_manager
       )
 
-      current_id = manager["currentSetId"]
-        .to_s
+      current_id = manager["currentSetId"].to_s
 
       current_match = incoming
         .map { |data| Match.new(data) }
-        .find do |match|
-          match.id == current_id
-        end
+        .find { |match| match.id == current_id }
 
       if current_match.nil? &&
          forced_reset&.id == current_id
@@ -299,10 +325,17 @@ module StartGG
       end
 
       if !current_id.empty? &&
-         (
-           current_match.nil? ||
-           current_match.completed?
-         )
+         (current_match.nil? || current_match.completed?)
+
+        # Rotation must not accidentally rotate the
+        # next set when the expected set has completed.
+        if rotate
+          raise ApiError.new(
+            "The active set is no longer available. Refresh first.",
+            status: 409,
+            code: "active_match_changed"
+          )
+        end
 
         begin
           current_match = Match.new(
@@ -320,8 +353,7 @@ module StartGG
         unless current_match.completed?
           block_active_match!(
             source,
-            "The active set has disappeared " \
-            "from the stream queue",
+            "The active set has disappeared from the stream queue",
             "active_set_missing"
           )
         end
@@ -367,13 +399,30 @@ module StartGG
 
         matches = [
           active,
-          *matches.reject do |match|
-            match.id == current_id
-          end
+          *matches.reject { |match| match.id == current_id }
         ]
       end
 
       if rotate
+        expected_head = if current_id.empty?
+          Array(manager["queueOrder"]).first.to_s
+        else
+          current_id
+        end
+
+        if expected_context &&
+           (
+             expected_head.empty? ||
+             matches.first&.id != expected_head
+           )
+
+          raise ApiError.new(
+            "The head of the stream queue has changed",
+            status: 409,
+            code: "active_match_changed"
+          )
+        end
+
         matches = @engine.rotate(
           matches,
           reset_pending: !reset_context.nil?
@@ -384,12 +433,8 @@ module StartGG
 
       candidate = @engine.next_match(
         matches,
-
-        reset_pending:
-          !reset_context.nil?,
-
-        forced_reset_id:
-          forced_reset&.id
+        reset_pending: !reset_context.nil?,
+        forced_reset_id: forced_reset&.id
       )
 
       if !current_id.empty? && candidate.nil?
@@ -412,9 +457,7 @@ module StartGG
         manager["submittedSetIds"]
       ).map(&:to_s)
 
-      previous_id = manager[
-        "currentSetId"
-      ].to_s
+      previous_id = manager["currentSetId"].to_s
 
       if !previous_id.empty? &&
          @engine.submitted?(previous_id)
@@ -423,29 +466,23 @@ module StartGG
       end
 
       if reset_context
-        submitted_ids << reset_context[
-          "submittedSetId"
-        ].to_s
+        submitted_ids << reset_context["submittedSetId"].to_s
       end
 
       next_manager = {
         "tournamentId" => tournament_id,
         "tournamentUrl" => tournament_url,
         "streamName" => stream_name,
-
         "currentSetId" => next_id,
 
         "lastGameId" =>
           candidate&.game_id ||
           active_game_id.to_s,
 
-        "queueOrder" =>
-          matches.map(&:id),
+        "queueOrder" => matches.map(&:id),
 
         "submittedSetIds" =>
-          submitted_ids
-            .reject(&:empty?)
-            .uniq,
+          submitted_ids.reject(&:empty?).uniq,
 
         "status" => next_status,
 
@@ -460,7 +497,8 @@ module StartGG
           candidate: candidate,
           reset_context: reset_context,
           rotate: rotate,
-          same_tournament: same_tournament
+          same_tournament: same_tournament,
+          expected_context: expected_context
         )
 
       rescue ApiError => error
@@ -504,15 +542,10 @@ module StartGG
     def manager_data(scoreboard)
       value = scoreboard["queueManager"]
 
-      value.is_a?(Hash) ?
-        value :
-        {}
+      value.is_a?(Hash) ? value : {}
     end
 
-    def validate_configuration!(
-      tournament_url,
-      stream_name
-    )
+    def validate_configuration!(tournament_url, stream_name)
       if tournament_url.empty?
         raise ApiError.new(
           "No tournament URL is configured",
@@ -522,9 +555,7 @@ module StartGG
       end
 
       if stream_name.empty? ||
-         stream_name.match?(
-           /[.#$\[\]\/\x00-\x1F\x7F]/
-         )
+         stream_name.match?(/[.#$\[\]\/\x00-\x1F\x7F]/)
 
         raise ApiError.new(
           "Invalid or missing stream channel",
@@ -554,9 +585,7 @@ module StartGG
       previous_manager:
     )
       if same_tournament
-        return Array(
-          manager["queueOrder"]
-        )
+        return Array(manager["queueOrder"])
       end
 
       return [] unless previous_manager.empty?
@@ -565,9 +594,7 @@ module StartGG
         "/streamQueue/#{stream_name}"
       )
 
-      queue = normalize_queue(value)
-
-      queue.filter_map do |entry|
+      normalize_queue(value).filter_map do |entry|
         entry["id"]&.to_s
       end
     end
@@ -576,19 +603,16 @@ module StartGG
       case value
       when nil
         []
-
       when Array
         value.compact
-
       when Hash
         if value.keys.all? { |key| key.match?(/\A\d+\z/) }
-          value.sort_by do |key, _|
-            key.to_i
-          end.map(&:last).compact
+          value.sort_by { |key, _| key.to_i }
+            .map(&:last)
+            .compact
         else
           value.values.compact
         end
-
       else
         raise ApiError.new(
           "Invalid stream queue data",
@@ -608,9 +632,7 @@ module StartGG
 
       return reset if reset
 
-      phase_group_id = context[
-        "phaseGroupId"
-      ].to_s
+      phase_group_id = context["phaseGroupId"].to_s
 
       return nil if phase_group_id.empty?
 
@@ -624,11 +646,7 @@ module StartGG
       )
     end
 
-    def determine_status(
-      matches,
-      candidate,
-      reset_context
-    )
+    def determine_status(matches, candidate, reset_context)
       return "playing" if candidate
       return "waiting_reset" if reset_context
       return "empty" if matches.empty?
@@ -642,39 +660,34 @@ module StartGG
       candidate:,
       reset_context:,
       rotate:,
-      same_tournament:
+      same_tournament:,
+      expected_context:
     )
       old_manager = manager_data(source)
 
-      @scoreboard.queue_transition do |current|
+      @scoreboard.queue_transition(
+        expected_context: expected_context
+      ) do |current|
         validate_unchanged_context!(
           source,
           current
         )
 
-        old_id = old_manager[
-          "currentSetId"
-        ].to_s
-
-        new_id = manager[
-          "currentSetId"
-        ].to_s
+        old_id = old_manager["currentSetId"].to_s
+        new_id = manager["currentSetId"].to_s
 
         if rotate &&
            !old_id.empty? &&
            has_scores?(current)
 
           raise ApiError.new(
-            "Clear the current scores before " \
-            "rotating the set",
+            "Clear the current scores before rotating the set",
             status: 409,
             code: "rotation_has_scores"
           )
         end
 
-        if !same_tournament &&
-           has_scores?(current)
-
+        if !same_tournament && has_scores?(current)
           raise ApiError.new(
             "Clear existing scores before " \
             "initializing automatic queue management",
@@ -688,15 +701,11 @@ module StartGG
         )
 
         if candidate
-          if old_id != new_id ||
-             !same_tournament
-
+          if old_id != new_id || !same_tournament
             players = if reset_context &&
                          candidate.grand_final_reset?
 
-              reset_players(
-                reset_context
-              )
+              reset_players(reset_context)
 
             else
               candidate.players
@@ -733,59 +742,46 @@ module StartGG
       reset_context
     )
       players = scoreboard["players"]
-
-      players = players.values if
-        players.is_a?(Hash)
+      players = players.values if players.is_a?(Hash)
 
       current_ids = Array(players)
         .filter_map do |player|
-          player["startId"]&.to_s if
-            player.is_a?(Hash)
+          player["startId"]&.to_s if player.is_a?(Hash)
         end
         .sort
 
       expected_ids = if reset_context &&
                         candidate.grand_final_reset?
 
-        Array(reset_context["players"])
-          .map do |player|
-            player["startId"].to_s
-          end
+        Array(reset_context["players"]).map do |player|
+          player["startId"].to_s
+        end
 
       else
         candidate.entrant_ids
       end
 
-      return if current_ids ==
-        expected_ids.sort
+      return if current_ids == expected_ids.sort
 
       raise ApiError.new(
-        "The loaded players no longer match " \
-        "the Start.gg set",
+        "The loaded players no longer match the Start.gg set",
         status: 409,
         code: "active_entrants_changed"
       )
     end
 
-    def validate_unchanged_context!(
-      source,
-      current
-    )
-      unchanged =
-        source["startGGUri"] ==
-          current["startGGUri"] &&
+    def validate_unchanged_context!(source, current)
+      keys = [
+        "startGGUri",
+        "streamUrl",
+        "queueManager",
+        "grandFinalResetContext",
+        "pendingSubmission"
+      ]
 
-        source["streamUrl"] ==
-          current["streamUrl"] &&
-
-        source["queueManager"] ==
-          current["queueManager"] &&
-
-        source["grandFinalResetContext"] ==
-          current["grandFinalResetContext"] &&
-
-        source["pendingSubmission"] ==
-          current["pendingSubmission"]
+      unchanged = keys.all? do |key|
+        source[key] == current[key]
+      end
 
       return if unchanged
 
@@ -797,11 +793,7 @@ module StartGG
       )
     end
 
-    def block_active_match!(
-      source,
-      message,
-      code
-    )
+    def block_active_match!(source, message, code)
       @scoreboard.queue_transition do |current|
         validate_unchanged_context!(
           source,
@@ -825,9 +817,7 @@ module StartGG
 
     def has_scores?(scoreboard)
       players = scoreboard["players"]
-
-      players = players.values if
-        players.is_a?(Hash)
+      players = players.values if players.is_a?(Hash)
 
       Array(players).any? do |player|
         player.is_a?(Hash) &&
@@ -866,12 +856,8 @@ module StartGG
     )
       entries = @engine.queue_entries(
         matches,
-
-        forced_reset_id:
-          forced_reset&.id,
-
-        reset_players:
-          reset_context&.dig("players")
+        forced_reset_id: forced_reset&.id,
+        reset_players: reset_context&.dig("players")
       )
 
       path = "/streamQueue/#{stream_name}"

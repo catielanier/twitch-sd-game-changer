@@ -28,6 +28,23 @@ module ScoreboardRoutes
           settings.scoreboard_service
         end
       end
+
+      def required_match_context(payload)
+        token = required_string(
+          payload,
+          "context_token"
+        )
+
+        unless token.match?(/\A[a-f0-9]{64}\z/)
+          failure(
+            "Invalid match context token",
+            status_code: 400,
+            code: "invalid_match_context"
+          )
+        end
+
+        token
+      end
     end
 
     app.get "/scoreboard" do
@@ -64,38 +81,65 @@ module ScoreboardRoutes
     end
 
     app.post "/scoreboard/:side/increment" do
+      context = required_match_context(
+        json_payload
+      )
+
       success(
         scoreboard_service.increment_score(
-          params[:side]
+          params[:side],
+          expected_context: context
         )
       )
     end
 
     app.post "/scoreboard/:side/decrement" do
+      context = required_match_context(
+        json_payload
+      )
+
       success(
         scoreboard_service.decrement_score(
-          params[:side]
+          params[:side],
+          expected_context: context
         )
       )
     end
 
     app.post "/scoreboard/:side/losers/toggle" do
+      context = required_match_context(
+        json_payload
+      )
+
       success(
         scoreboard_service.toggle_losers(
-          params[:side]
+          params[:side],
+          expected_context: context
         )
       )
     end
 
     app.post "/scoreboard/clear" do
+      context = required_match_context(
+        json_payload
+      )
+
       success(
-        scoreboard_service.clear_scores
+        scoreboard_service.clear_scores(
+          expected_context: context
+        )
       )
     end
 
     app.post "/scoreboard/swap" do
+      context = required_match_context(
+        json_payload
+      )
+
       success(
-        scoreboard_service.swap_sides
+        scoreboard_service.swap_sides(
+          expected_context: context
+        )
       )
     end
   end
