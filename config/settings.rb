@@ -13,6 +13,8 @@ module Settings
     Integer(ENV.fetch("API_PORT", "4567"))
   end
 
+  # Twitch
+
   def twitch_client_id
     required("TWITCH_CLIENT_ID")
   end
@@ -41,6 +43,39 @@ module Settings
       ROOT
     )
   end
+
+  # Firebase
+
+  def firebase_api_key
+    required("FIREBASE_API_KEY")
+  end
+
+  def firebase_database_url
+    required("FIREBASE_DATABASE_URL").sub(%r{/+\z}, "")
+  end
+
+  def firebase_email
+    required("FIREBASE_EMAIL")
+  end
+
+  def firebase_password
+    value = ENV["FIREBASE_PASSWORD"]
+
+    if value.nil? || value.empty?
+      raise ArgumentError,
+            "Missing configuration: FIREBASE_PASSWORD"
+    end
+
+    value
+  end
+
+  # Whiff City
+
+  def scoreboard_id
+    required("WHIFF_CITY_SCOREBOARD_ID")
+  end
+
+  # Shared
 
   def required(key)
     value = ENV[key].to_s.strip

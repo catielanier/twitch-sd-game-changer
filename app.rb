@@ -1,18 +1,30 @@
 require "sinatra/base"
 require "json"
 require "thread"
+require "uri"
 
 require_relative "config/settings"
 require_relative "errors/api_error"
 require_relative "helpers/response_helpers"
 
 require_relative "services/twitch_client"
+require_relative "services/firebase_client"
+require_relative "services/scoreboard_service"
 
 require_relative "routes/health"
 require_relative "routes/twitch"
+require_relative "routes/scoreboard"
+require_relative "routes/queue"
 
 class WhiffCityAPI < Sinatra::Base
   configure do
+    unless ["127.0.0.1", "::1", "localhost"].include?(
+      Settings.api_host
+    )
+      raise ArgumentError,
+            "Whiff City API must bind to a loopback address"
+    end
+
     set :bind, Settings.api_host
     set :port, Settings.api_port
     set :server, :puma
@@ -23,17 +35,26 @@ class WhiffCityAPI < Sinatra::Base
     set :started_at,
         Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
+    # Twitch
+
     set :twitch_client, nil
     set :twitch_mutex, Mutex.new
 
     set :validation_thread, nil
     set :validation_mutex, Mutex.new
+
+    # Firebase
+
+    set :scoreboard_service, nil
+    set :firebase_mutex, Mutex.new
   end
 
   helpers ResponseHelpers
 
   register HealthRoutes
   register TwitchRoutes
+  register ScoreboardRoutes
+  register QueueRoutes
 
   before do
     content_type :json
@@ -42,6 +63,36 @@ class WhiffCityAPI < Sinatra::Base
       "Cache-Control" => "no-store",
       "X-Content-Type-Options" => "nosniff"
     )
+
+    origin = request.env["HTTP_ORIGIN"]
+
+    if origin
+      permitted_origins = [
+        "http://127.0.0.1:#{Settings.api_port}",
+        "http://localhost:#{Settings.api_port}",
+        "http://[::1]:#{Settings.api_port}"
+      ]
+
+      unless permitted_origins.include?(origin)
+        failure(
+          "Cross-origin requests are not permitted",
+          status_code: 403,
+          code: "origin_not_allowed"
+        )
+      end
+    end
+
+    if ["POST", "PUT", "PATCH", "DELETE"].include?(
+      request.request_method
+    )
+      unless request.media_type == "application/json"
+        failure(
+          "Content-Type must be application/json",
+          status_code: 415,
+          code: "unsupported_media_type"
+        )
+      end
+    end
   end
 
   error ApiError do
@@ -119,8 +170,10 @@ class WhiffCityAPI < Sinatra::Base
             end
 
             client&.validate_session
+
           rescue ApiError, ArgumentError => e
             warn "Twitch validation: #{e.message}"
+
           rescue StandardError => e
             warn "Background service error: #{e.class}"
           end
