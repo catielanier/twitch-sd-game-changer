@@ -36,6 +36,33 @@ module ScoreboardRoutes
       )
     end
 
+    app.get "/scoreboard/cached" do
+      realtime = settings.realtime_service
+
+      unless realtime
+        failure(
+          "Real-time scoreboard service unavailable",
+          status_code: 503,
+          code: "realtime_unavailable"
+        )
+      end
+
+      snapshot = realtime.snapshot
+
+      unless snapshot[:connected] &&
+             snapshot[:synchronized] &&
+             snapshot[:scoreboard]
+
+        failure(
+          "Scoreboard state is not synchronized",
+          status_code: 503,
+          code: "scoreboard_not_synchronized"
+        )
+      end
+
+      success(snapshot[:scoreboard])
+    end
+
     app.post "/scoreboard/:side/increment" do
       success(
         scoreboard_service.increment_score(

@@ -1,43 +1,56 @@
+require "thread"
+
 require_relative "../config/settings"
 require_relative "../errors/api_error"
 
 class ScoreboardService
   ROUND_ABBREVIATIONS = {
     "pools" => "POOLS",
+
     "winners quarter finals" => "WQ",
     "winners quarterfinals" => "WQ",
     "winners quarters" => "WQ",
+
     "winners semi finals" => "WS",
     "winners semifinals" => "WS",
     "winners semis" => "WS",
+
     "winners finals" => "WF",
+
     "losers quarter finals" => "LQ",
     "losers quarterfinals" => "LQ",
     "losers quarters" => "LQ",
+
     "losers semi finals" => "LS",
     "losers semifinals" => "LS",
     "losers semis" => "LS",
+
     "losers finals" => "LF",
+
     "grand finals" => "GF",
+    "grand final" => "GF",
+    "gf" => "GF",
+
     "grand finals reset" => "GFR",
     "grand finals (reset)" => "GFR",
     "grand final reset" => "GFR",
-    "grand final" => "GF",
-    "gf" => "GF",
-    "gfr" => "GFR",
+    "grand finals + reset" => "GFR",
     "gf + reset" => "GFR",
-    "grand finals + reset" => "GFR"
+    "gfr" => "GFR"
   }.freeze
 
   def initialize(firebase)
     @firebase = firebase
     @scoreboard_id = Settings.scoreboard_id
+    @mutation_mutex = Mutex.new
 
     validate_key!(@scoreboard_id)
   end
 
   def state
-    present_scoreboard(load_scoreboard)
+    @mutation_mutex.synchronize do
+      present_scoreboard(load_scoreboard)
+    end
   end
 
   def increment_score(side)
@@ -51,9 +64,7 @@ class ScoreboardService
   def clear_scores
     mutate_players do |players|
       players.map do |player|
-        player.merge(
-          "score" => 0
-        )
+        player.merge("score" => 0)
       end
     end
   end
@@ -132,6 +143,12 @@ class ScoreboardService
   def load_scoreboard
     scoreboard = @firebase.get(scoreboard_path)
 
+    validate_scoreboard!(scoreboard)
+
+    scoreboard
+  end
+
+  def validate_scoreboard!(scoreboard)
     unless scoreboard.is_a?(Hash)
       raise ApiError.new(
         "Scoreboard not found: #{@scoreboard_id}",
@@ -139,23 +156,28 @@ class ScoreboardService
         code: "scoreboard_not_found"
       )
     end
-
-    scoreboard
   end
 
   def mutate_players
-    updated_players = @firebase.transaction(
-      "#{scoreboard_path}/players"
-    ) do |value|
-      players = normalize_players(value)
+    @mutation_mutex.synchronize do
+      updated_scoreboard = @firebase.transaction(
+        scoreboard_path
+      ) do |scoreboard|
+        validate_scoreboard!(scoreboard)
 
-      yield(players)
+        players = normalize_players(
+          scoreboard["players"]
+        )
+
+        updated_players = yield(players)
+
+        scoreboard.merge(
+          "players" => updated_players
+        )
+      end
+
+      present_scoreboard(updated_scoreboard)
     end
-
-    {
-      scoreboard_id: @scoreboard_id,
-      players: normalize_players(updated_players)
-    }
   end
 
   def adjust_score(side, amount)
@@ -185,8 +207,10 @@ class ScoreboardService
     case side.to_s.downcase
     when "p1", "1", "left"
       0
+
     when "p2", "2", "right"
       1
+
     else
       raise ApiError.new(
         "Invalid player side: #{side}",
@@ -207,12 +231,14 @@ class ScoreboardService
     players = case value
               when Array
                 value
+
               when Hash
                 if value.keys.sort == ["0", "1"]
                   [value["0"], value["1"]]
                 else
                   []
                 end
+
               else
                 []
               end
@@ -238,8 +264,10 @@ class ScoreboardService
     case value
     when nil
       []
+
     when Array
       value.compact
+
     when Hash
       if value.keys.all? { |key| key.match?(/\A\d+\z/) }
         value.sort_by { |key, _| key.to_i }
@@ -248,6 +276,7 @@ class ScoreboardService
       else
         value.values.compact
       end
+
     else
       raise ApiError.new(
         "Invalid Firebase stream queue",
@@ -275,6 +304,8 @@ class ScoreboardService
   end
 
   def present_scoreboard(scoreboard)
+    validate_scoreboard!(scoreboard)
+
     players = normalize_players(
       scoreboard["players"]
     )
