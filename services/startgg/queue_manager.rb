@@ -555,7 +555,7 @@ module StartGG
       end
 
       if stream_name.empty? ||
-         stream_name.match?(/[.#$\[\]\/\x00-\x1F\x7F]/)
+         stream_name.match?(/[.\#$\[\]\/\x00-\x1F\x7F]/)
 
         raise ApiError.new(
           "Invalid or missing stream channel",

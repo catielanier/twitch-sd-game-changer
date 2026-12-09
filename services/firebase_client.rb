@@ -581,7 +581,7 @@ class FirebaseClient
 
   def validate_key!(key)
     if key.empty? ||
-       key.match?(/[.#$\[\]\/\x00-\x1F\x7F]/)
+       key.match?(/[.\#$\[\]\/\x00-\x1F\x7F]/)
 
       raise ApiError.new(
         "Invalid Firebase database key",
