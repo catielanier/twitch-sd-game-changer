@@ -4,7 +4,6 @@ require "time"
 require_relative "../../config/settings"
 require_relative "../../errors/api_error"
 require_relative "../match_context"
-require_relative "../tournament_ownership"
 
 require_relative "queue_engine"
 require_relative "submission_service"
@@ -21,11 +20,6 @@ module StartGG
       @scoreboard = scoreboard
       @client = client
       @poll_interval = poll_interval
-
-      @ownership = TournamentOwnership.new(
-        firebase: firebase,
-        path: scoreboard.subscription_path
-      )
 
       @engine = QueueEngine.new
 
@@ -207,7 +201,7 @@ module StartGG
     def execute_operation
       @mutex.synchronize do
         begin
-          result = @ownership.with_operation { yield }
+          result = yield
 
           @health_mutex.synchronize do
             @last_poll_at = Time.now.utc.iso8601
@@ -782,9 +776,7 @@ module StartGG
         "streamUrl",
         "queueManager",
         "grandFinalResetContext",
-        "pendingSubmission",
-        "tournamentOwnership",
-        "tournamentOperation"
+        "pendingSubmission"
       ]
 
       unchanged = keys.all? do |key|

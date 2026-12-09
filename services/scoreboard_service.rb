@@ -3,7 +3,6 @@ require "thread"
 require_relative "../config/settings"
 require_relative "../errors/api_error"
 require_relative "match_context"
-require_relative "tournament_ownership"
 
 class ScoreboardService
   ROUND_ABBREVIATIONS = {
@@ -141,8 +140,6 @@ class ScoreboardService
           expected_context
         )
 
-        TournamentOwnership.assert_ruby!(scoreboard)
-
         yield(scoreboard)
       end
 
@@ -188,17 +185,8 @@ class ScoreboardService
   end
 
   def match_available?(scoreboard)
-    return false unless
-      TournamentOwnership.deck_scoring_allowed?(scoreboard)
-
-    requires_active_match =
-      TournamentOwnership.owner(scoreboard) == "ruby" &&
-      (
-        scoreboard["tournamentOwnership"] ||
-        Settings.startgg_queue_enabled?
-      )
-
-    return true unless requires_active_match
+    return false if pending_submission?(scoreboard)
+    return true unless Settings.startgg_queue_enabled?
 
     manager = scoreboard["queueManager"]
 
@@ -390,7 +378,7 @@ class ScoreboardService
     pending = scoreboard["pendingSubmission"]
     pending = nil unless pending.is_a?(Hash)
 
-    managed = TournamentOwnership.ruby_managed?(scoreboard)
+    managed = Settings.startgg_queue_enabled?
     ready = match_available?(scoreboard)
 
     reset = managed &&
@@ -424,7 +412,6 @@ class ScoreboardService
 
       match: {
         managed: managed,
-        owner: TournamentOwnership.owner(scoreboard),
 
         id:
           managed || pending ?
