@@ -3,6 +3,7 @@ require "json"
 
 require_relative "../config/settings"
 require_relative "../errors/api_error"
+require_relative "tournament_ownership"
 
 module MatchContext
   module_function
@@ -11,13 +12,15 @@ module MatchContext
     manager = scoreboard["queueManager"]
     manager = {} unless manager.is_a?(Hash)
 
-    managed = Settings.startgg_queue_enabled?
+    managed = TournamentOwnership.ruby_managed?(scoreboard)
 
     identity = [
       Settings.scoreboard_id,
       scoreboard["startGGUri"].to_s.strip,
       scoreboard["streamUrl"].to_s.strip,
-      managed
+      managed,
+      TournamentOwnership.owner(scoreboard),
+      TournamentOwnership.generation(scoreboard)
     ]
 
     if managed
